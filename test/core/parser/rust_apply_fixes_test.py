@@ -20,6 +20,7 @@ def _run_fix(monkeypatch, sql: str, rules: str, use_rust_apply: bool, **extra_co
         monkeypatch.setattr(
             rust_parser, "apply_arena_fixes_rust", lambda *args, **kwargs: None
         )
+    rule_cfg = extra_core.pop("rule_cfg", "")
     overrides = {
         "dialect": "ansi",
         "rules": rules,
@@ -27,7 +28,11 @@ def _run_fix(monkeypatch, sql: str, rules: str, use_rust_apply: bool, **extra_co
         "use_rust_rules": True,
         **extra_core,
     }
-    cfg = FluffConfig(overrides=overrides)
+    if rule_cfg:
+        cfg_lines = ["[sqlfluff]"] + [f"{k} = {v}" for k, v in overrides.items()]
+        cfg = FluffConfig.from_string("\n".join(cfg_lines) + "\n" + rule_cfg + "\n")
+    else:
+        cfg = FluffConfig(overrides=overrides)
     linted = Linter(config=cfg).lint_string(sql, fix=True)
     assert linted.tree is not None
     leaves = [
@@ -55,12 +60,17 @@ def _run_fix(monkeypatch, sql: str, rules: str, use_rust_apply: bool, **extra_co
             {"max_line_length": 20},
             True,
         ),
-        # CP01 with a noqa directive (forces apply_fixes_rust instead of the
-        # no-noqa leaf-edit batch fast path) to exercise EditAnchor in arena_fix.
+        # CP01 with ignore_words_regex (declines the arena leaf-edit path while
+        # keeping _rs_tree enabled) to exercise EditAnchor in apply_fixes_rust.
         (
             "SELECT a, b from tbl WHERE c = 1 -- noqa: LT01\n",
             "CP01",
-            {},
+            {
+                "rule_cfg": (
+                    "[sqlfluff:rules:capitalisation.keywords]\n"
+                    "ignore_words_regex = ^nevermatch$"
+                )
+            },
             True,
         ),
         (
@@ -354,9 +364,10 @@ def test__rust_apply_fixes__noop_does_not_fall_back_to_python(monkeypatch):
     assert rust_arena_calls > 0
     assert py_apply_calls == 0
 
-    # Materialized path (triggered by Python rule AL01 alongside LT01): hits
-    # apply_fixes_rust no-op guard without falling back to Python apply_fixes.
-    cfg_mat = FluffConfig(
+    # Hybrid path (Python rule AL01 alongside Rust LT01): LT01 stays on the
+    # arena session and hits apply_arena_fixes_rust's no-op guard.
+    prev_arena_calls = rust_arena_calls
+    cfg_hybrid = FluffConfig(
         overrides={
             "dialect": "ansi",
             "rules": "LT01,AL01",
@@ -364,8 +375,23 @@ def test__rust_apply_fixes__noop_does_not_fall_back_to_python(monkeypatch):
             "use_rust_rules": True,
         }
     )
-    linted_mat = Linter(config=cfg_mat).lint_string("SELECT  1\n", fix=True)
-    assert linted_mat.fix_string()[0] == "SELECT  1\n"
+    linted_hybrid = Linter(config=cfg_hybrid).lint_string("SELECT  1\n", fix=True)
+    assert linted_hybrid.fix_string()[0] == "SELECT  1\n"
+    assert rust_arena_calls > prev_arena_calls
+    assert py_apply_calls == 0
+
+    # Materialized Python-rule path (AL01 emitting a fix): hits apply_fixes_rust
+    # no-op guard without falling back to Python apply_fixes.
+    cfg_mat = FluffConfig(
+        overrides={
+            "dialect": "ansi",
+            "rules": "AL01",
+            "use_rust_parser": True,
+            "use_rust_rules": True,
+        }
+    )
+    linted_mat = Linter(config=cfg_mat).lint_string("SELECT a FROM tbl t\n", fix=True)
+    assert linted_mat.fix_string()[0] == "SELECT a FROM tbl t\n"
     assert rust_apply_calls > 0
     assert py_apply_calls == 0
 
@@ -740,8 +766,8 @@ def test__rust_rule_chain__edge_cases(monkeypatch):
             == "SELECT a FROM tbl\n"
         )
 
-    # Length-changing edit declined by RsLeafEditBatch falls back cleanly to
-    # crawl() on the materialized _RustLeafEditBatcher path.
+    # Out-of-bounds leaf edit declined by both RsLeafEditBatch and arena_fix
+    # falls back cleanly to crawl() on the hybrid _RustArenaSession path.
     cfg_cp01_mat = FluffConfig(
         overrides={
             "dialect": "ansi",
@@ -754,7 +780,7 @@ def test__rust_rule_chain__edge_cases(monkeypatch):
         mp.setattr(
             Rule_CP01,
             "_eval_rust_leaf_edits",
-            lambda self, rs_tree, dialect, config: [(0, "LONGER_KEYWORD", "bad")],
+            lambda self, rs_tree, dialect, config: [(9999, "X", "bad")],
         )
         mp.setattr(Rule_CP01, "_eval_rust", lambda self, ctx: None)
         assert (
