@@ -265,7 +265,14 @@ class IgnoreMask:
         Mirrors :meth:`from_tree` without materializing Python ``BaseSegment``
         trees, attaching lightweight :class:`_ArenaAnchor` objects to any
         malformed-noqa :class:`SQLParseError`s.
+
+        Requires ``rs_tree.has_full_metadata`` so comment ``trim_start`` /
+        ``trim_chars`` metadata is intact for ``raw_trimmed()`` parity.
         """
+        if not rs_tree.has_full_metadata:
+            raise ValueError(
+                "IgnoreMask.from_rs_tree requires an RsTree with full metadata."
+            )
         ignore_buff: list[NoQaDirective] = []
         violations: list[SQLBaseError] = []
 

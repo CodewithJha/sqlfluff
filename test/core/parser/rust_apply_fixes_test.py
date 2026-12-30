@@ -655,7 +655,7 @@ def test__rust_rule_chain__batches_cp01_cp02_cp03_cp04_cp05_into_single_flush(
     assert rs_res.tree._rs_tree.raw == rs_res.fix_string()[0]
 
     # When a Python rule (AL01) is also in the rule pack, the materialized
-    # _RustLeafEditBatcher chains CP01-CP05 and flushes once without apply_fixes_rust.
+    # _RustArenaSession chains CP01-CP05 and flushes once without apply_fixes_rust.
     cfg_mixed = FluffConfig(
         overrides={
             "dialect": "ansi",
@@ -710,7 +710,7 @@ def test__rust_rule_chain__edge_cases(monkeypatch):
     assert len(lint_res.violations) > 0
 
     # ignore_words_regex forces _eval_rust_leaf_edits -> None fallback in both
-    # lint-only (_eval_rust) and fix (_RustLeafEditBatcher) paths. Use patterns
+    # lint-only and fix (_RustArenaSession) paths. Use patterns
     # that match real tokens in `sql` so the assertion verifies the ignored
     # tokens stay untouched and match Python-only execution.
     regex_cfg_body = (
@@ -1399,13 +1399,13 @@ def test__arena_new_leaf_meta_and_apply_arena_fixes_edge_cases(monkeypatch):
 
 
 def test__unmaterialized_linter_edge_cases(monkeypatch):
-    """Cover edge-case branches in _RustLeafEditBatcher and unmaterialized lint/fix."""
-    from sqlfluff.core.linter.linter import _RustLeafEditBatcher
+    """Cover edge-case branches in _RustArenaSession and unmaterialized lint/fix."""
+    from sqlfluff.core.linter.linter import _RustArenaSession
     from sqlfluff.rules.capitalisation.CP01 import Rule_CP01
     from sqlfluff.rules.capitalisation.CP02 import Rule_CP02
     from sqlfluff.rules.layout.LT01 import Rule_LT01
 
-    # 1. _RustLeafEditBatcher: active_rs_tree is None, plus materialized noop & oscillate.
+    # 1. _RustArenaSession: active_rs_tree is None, plus materialized noop & oscillate.
     cfg_mat = FluffConfig(
         overrides={
             "dialect": "ansi",
@@ -1417,16 +1417,15 @@ def test__unmaterialized_linter_edge_cases(monkeypatch):
     parsed = Linter(config=cfg_mat).parse_string("SELECT 1\n")
     assert parsed.tree is not None
     tf = parsed.root_variant().templated_file
-    batcher = _RustLeafEditBatcher(tf, None)
+    session = _RustArenaSession(cfg_mat, tf, None)
     cp01 = Linter(config=cfg_mat).get_rulepack().rules[0]
     with monkeypatch.context() as mp:
         mp.setattr(cp01, "_get_or_rebuild_rust_tree", lambda *a, **k: None)
         assert (
-            batcher.try_run_rule(
+            session.try_run_rule(
                 cp01,
                 parsed.tree,
-                cfg_mat,
-                tf,
+                True,
                 None,
                 True,
                 set(),
@@ -1461,7 +1460,7 @@ def test__unmaterialized_linter_edge_cases(monkeypatch):
             == "select 1\n"
         )
 
-    # Trigger _RustLeafEditBatcher rollback when _batch is already active from an
+    # Trigger _RustArenaSession rollback when _leaf_batch is already active from an
     # earlier rule on the same pass (CP01 opens batch, CP02 emits a no-op edit).
     cfg_mat_rollback = FluffConfig(
         overrides={
@@ -1682,9 +1681,9 @@ def test__unmaterialized_linter_edge_cases(monkeypatch):
         res_same_sig = Linter(config=cfg_lt01).lint_string("SELECT 1\n", fix=True)
         assert res_same_sig.fix_string()[0] == "SELECT 1\n"
 
-    # 9. Templated file with 'noqa' in template comment falls back to materialized path.
+    # 9. Templated file with 'noqa' in template comment stays unmaterialized.
     res_tmpl_noqa = Linter(config=cfg_cp01).lint_string(
         "{# noqa: CP01 #}\nSELECT 1\n", fix=False
     )
-    assert not res_tmpl_noqa.has_unmaterialized_rs_tree()
+    assert res_tmpl_noqa.has_unmaterialized_rs_tree()
     assert res_tmpl_noqa.get_violations() == []

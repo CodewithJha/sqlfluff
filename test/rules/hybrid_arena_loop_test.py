@@ -620,10 +620,19 @@ def test_hybrid_rebuilt_arena_has_full_metadata_false_preserves_kwargs():
     assert rebuilt is not None
     assert rebuilt.has_full_metadata is False
 
+    # IgnoreMask.from_rs_tree rejects lossy rebuilt arenas explicitly.
+    rule_pack = linter.get_rulepack(config=cfg)
+    with pytest.raises(ValueError, match="full metadata"):
+        IgnoreMask.from_rs_tree(
+            rebuilt,
+            parsed.root_variant().templated_file,
+            rule_pack.reference_map,
+            dialect=cfg.get("dialect_obj"),
+        )
+
     # Attach the lossy rebuilt arena and run hybrid lint_fix_parsed: must NOT
     # lose quoted_value or trim_start on the resulting tree.
     tree._rs_tree = rebuilt
-    rule_pack = linter.get_rulepack(config=cfg)
     fixed_tree, _, _, _ = Linter.lint_fix_parsed(
         tree,
         config=cfg,
